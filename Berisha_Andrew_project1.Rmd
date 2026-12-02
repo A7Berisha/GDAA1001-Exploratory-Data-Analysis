@@ -1,0 +1,371 @@
+---
+title: "GDAA1001 Project 1 -- Andrew Berisha"
+output: html_notebook
+---
+
+# GDAA Project 1 - ETL: Water Well Data Extraction and Transformation
+
+#### By Andrew Berisha
+
+My data was taken from the Province of Ontario website. It was taken from the provincial groundwater monitoring network. I found it by looking at different provincial websites and their data repositories, I was specifically looking for geology or hydrogeology related data. My code accesses it through a download link provided online on the Province of Ontario website, it is downloaded as a ZIP file, then unzipped and accessed as a SHP file. There were few problems with extracting the data, as it was provided as a download link.
+
+My data is natively spatial, as it is accessed as a SHP file. It also has coordinate columns for the latitude and longitude, along with a geometry column.
+
+Throughout my code, I use multiple temporary variables or R-Objects for the data that is in the process of being transformed. It follows the convention of 'well[x]' where 'x' is the iteration of the well data. For example, 'well12' is the 12th iteration of the well data that is currently being transformed. This is to save my progress at a certain step in case something happens with further transformation steps that affects the quality of my data.
+
+## Extraction: Extracting from Online Download Link
+
+Extraction starts with getting the data from the online data repository using the given download link. But before that, this notebook needs specific versions of R to be able to run along with needing certain packages.
+
+This code below will check the current version of R being run and will give a message if the R version is older than the required one. The required R version is 4.5.2 for this notebook. This code was taken from code given in class by Steven Edwards (taken from the in-class Microsoft Teams meeting on November 2nd).
+
+```{r}
+required_r_version <- "4.5.2"
+
+# ---- Check R version ----
+if (getRversion() < required_r_version) {
+  stop(
+    paste0(
+      "This notebook requires R >= ", required_r_version, ".\n",
+      "Your version is ", getRversion(), ".\n",
+      "Please update R from https://cran.r-project.org/"
+    )
+  )
+}
+```
+
+This will check if the required packages for this notebook are installed. If they're not installed then they'll be installed. This code was taken from code given in class by Steven Edwards (taken from the in-class Microsoft Teams meeting on November 2nd).
+
+```{r}
+# ---- Packages needed for this notebook ----
+required_packages <- c(
+  "tidyverse",     # data manipulation, ggplot2
+  "here",
+  "janitor",
+  "tibble",
+  "sf",
+  "stringr"
+)
+
+# ---- Install missing packages ----
+install_if_missing <- function(pkgs) {
+  missing <- pkgs[!pkgs %in% installed.packages()[, "Package"]]
+  if (length(missing) > 0) {
+    message("Installing missing packages: ", paste(missing, collapse = ", "))
+    install.packages(missing)
+  }
+}
+
+install_if_missing(required_packages)
+
+# ---- Load all packages ----
+for (pkg in required_packages) {
+  suppressPackageStartupMessages(library(pkg, character.only = TRUE))
+}
+
+```
+
+Now using the URL download link for the ZIP file, it will be assigned to a variable to store the URL, another variable will be used to store the path to the ZIP file, and another assigned the path to the extracted folder.
+
+```{r}
+wells_url <- "https://files.ontario.ca/moe_mapping/downloads/2Water/PGMN1/PGMN_WELLS_2025.zip"
+wells_zip <- here("data", "PGMN_WELLS_2025.zip")
+wells_dir <- here("data", "PGMN_WELLS_2025")
+```
+
+The file is downloaded from the saved URL variable and the destination of the downloaded ZIP is as listed above. As well, the ZIP is extracted/unzipped and the path where the files are extracted to is listed as well.
+
+```{r}
+download.file(wells_url, destfile = wells_zip, mode = "wb")
+
+unzip(wells_zip, exdir = wells_dir)
+```
+
+The extracted folder is given and all files ending in .shp are listed and the names of those files are appended to the given extracted directory (should only give one file here). The shape file is read and assigned to the variable wells0. As well, the spatial reference is found for this data. The EPSG code is given as 4269.
+
+```{r}
+wells_shp <- list.files(wells_dir, pattern = "\\.shp$", full.names = TRUE)
+wells0 <- st_read(wells_shp)
+shp <- st_crs(wells0)
+shp
+```
+
+## Transformation: Cleaning and Tidying the Data
+
+All the column names are named using SCREAMING_SNAKE_CASE, except for "SiteID" which is renamed below to follow the convention. The "geometry" column is left untouched as it is used to store the spatial data for the points and will not be visible.
+
+```{r}
+wells1 <- wells0 |> 
+  rename(SITEID = SiteID)
+```
+
+Since the STRATIGRAP column is all numbers, it has been changed from a string or char column to a numeric column, this way it can be ordered numerically.
+
+```{r}
+wells2 <- wells1 |> 
+  mutate(
+    STRATIGRAP = as.numeric(STRATIGRAP)
+  )
+```
+
+Removing all the entries that don't have a latitude and longitude of 0. As these are not possible coordinates in Ontario. I believe removing them is the best option as it would be difficult to find exact location data for these points. As well, the number of points without spatial coordinates are very few compared to the rest of the data.
+
+```{r}
+wells3 <- wells2 |> 
+  filter(LATITUDE != 0, LONGITUDE != 0)
+```
+
+Making all the entries uppercase to make them consistent. This is done for all the char type data columns. This is especially important for categorical data as it reduces the number of possible values.
+
+```{r}
+wells4 <- wells3 |> 
+  mutate(
+    PRIVATE_LA = toupper(PRIVATE_LA),
+    PGMN_WELL = toupper(PGMN_WELL),
+    CONS_AUTHO = toupper(CONS_AUTHO),
+    LOT = toupper(LOT),
+    CONCESSION = toupper(CONCESSION),
+    AQUIFER_TY = toupper(AQUIFER_TY),
+    AQUIFER_LI = toupper(AQUIFER_LI),
+    STRATI_DES = toupper(STRATI_DES),
+    COUNTY = toupper(COUNTY),
+    TOWNSHIP = toupper(TOWNSHIP),
+    SCREEN_HOL = toupper(SCREEN_HOL)
+  )
+```
+
+Adding a description column for concession so the concession column itself can be a categorical column with only specific concession values. All other values will be in the concession description column.
+
+```{r}
+wells5 <- wells4 |> 
+  mutate(
+    CONCESSION_DESC = CONCESSION
+  ) |> 
+  relocate(CONCESSION_DESC, .after = CONCESSION)
+```
+
+Altering the concession description column to only keep all the descriptions but not any of the categorical data values. Trim to remove whitespace at beginning and end, remove to remove all the string patterns for the possible categorical data values (CON 1, CON56, etc), replace to replace the now blank data entries with NA, and trim to remove any possible whitespace again.
+
+```{r}
+wells6 <- wells5
+wells6$CONCESSION_DESC <- wells6$CONCESSION_DESC |> 
+  str_trim() |> 
+  str_remove("^(CON)\\s[123456789][0123456789]|^(CON)\\s[123456789]|^(CON)\\s\\w?\\w\\s|^(CON)\\s\\w?\\w$") |> 
+  str_replace("^$", "N/A") |> 
+  str_trim()
+```
+
+Now altering the concession column to be completely categorical (without extraneous details), so it will have the format "CON [x]" where [x] is up to either 2 numbers or 2 letters. This way the data has a consistent format.
+
+```{r}
+wells7 <- wells6
+wells7$CONCESSION <- ifelse(grepl("^(CON)\\s[123456789][0123456789]|^(CON)\\s[123456789]|^(CON)\\s\\w?\\w\\s|^(CON)\\s\\w?\\w$", wells7$CONCESSION), str_extract(wells7$CONCESSION,"^(CON)\\s[123456789][0123456789]|^(CON)\\s[123456789]|^(CON)\\s\\w?\\w\\s|^(CON)\\s\\w?\\w$"), "N/A" )
+```
+
+Add another column for the Lot description, this will store all the extraneous details from the lot column so it can be purely numeric based on lot number. It is moved to be right next to the Lot column.
+
+```{r}
+wells8 <- wells7 |> 
+  mutate(
+    LOT_DESC = LOT
+  ) |> 
+  relocate(LOT_DESC, .after = LOT)
+```
+
+Reworking Lot description data so that all the Lot x (where x is an integer value) values are removed from the column. Leaving only the other details.
+
+```{r}
+wells9 <- wells8
+wells9$LOT_DESC <- wells9$LOT_DESC |> 
+  str_trim() |> 
+  str_remove("^LOT\\s\\d?\\d?\\d$") |> 
+  str_replace("^$", "N/A") |> 
+  str_trim()
+```
+
+Reworking the Lot column data so that it only contains the integer values and making the column numeric.
+
+```{r}
+wells10 <- wells9
+wells10$LOT <- ifelse(grepl("^LOT\\s\\d?\\d?\\d$", wells10$LOT), str_extract(wells10$LOT,"^LOT\\s\\d?\\d?\\d$"), "N/A" ) |> 
+  str_remove("^LOT\\s") |> 
+  as.numeric()
+```
+
+Add two columns for the screen hole measurement range. One column for the top, one column for the bottom. Then later will make them both numeric. The numeric values for each column will be taken from the 'SCREEN_HOL' column. This column will also then store the type of screen.
+
+```{r}
+wells11 <- wells10 |> 
+  mutate(
+    TOP_SCREEN_DEPTH = SCREEN_HOL,
+    BOT_SCREEN_DEPTH = SCREEN_HOL
+  ) |> 
+  relocate(TOP_SCREEN_DEPTH, .after = SCREEN_HOL) |> 
+  relocate(BOT_SCREEN_DEPTH, .after = TOP_SCREEN_DEPTH)
+```
+
+Parse through top screen hole measurement and leave only the numeric value.
+
+```{r}
+wells12 <- wells11 |>
+  mutate(
+    #Remove all whitespaces before and after
+    TOP_SCREEN_DEPTH = str_trim(TOP_SCREEN_DEPTH),
+    #Remove all letters 
+    TOP_SCREEN_DEPTH = str_remove_all(TOP_SCREEN_DEPTH, "[A-Z]*"),
+    #Remove all spaces
+    TOP_SCREEN_DEPTH = str_remove_all(TOP_SCREEN_DEPTH, "\\s"),
+    #Remove all other non-letter chars that are found in the strings (except for '-', which will be used as a delimiter later to extract the values)
+    TOP_SCREEN_DEPTH = str_remove_all(TOP_SCREEN_DEPTH, "[:/)(=]"),
+    #Make all other things N/A
+    TOP_SCREEN_DEPTH = str_replace(TOP_SCREEN_DEPTH, "^-$", "N/A"),
+    TOP_SCREEN_DEPTH = str_replace(TOP_SCREEN_DEPTH, "^NN/AA$", "N/A"),
+    TOP_SCREEN_DEPTH = str_replace(TOP_SCREEN_DEPTH, "^$", "N/A"),
+    
+    #Keep everything before the '-' (keeping only the first number and '-')
+    TOP_SCREEN_DEPTH = str_extract(TOP_SCREEN_DEPTH, "^.*?-"),
+    #Then remove the '-'
+    TOP_SCREEN_DEPTH = str_remove_all(TOP_SCREEN_DEPTH, "-"),
+    #Change to numeric
+    TOP_SCREEN_DEPTH = as.numeric(TOP_SCREEN_DEPTH)
+  )
+```
+
+Parse through bottom screen hole measurement and leave only the numeric value.
+
+```{r}
+wells13 <- wells12 |>
+  mutate(
+    #Remove all whitespaces before and after
+    BOT_SCREEN_DEPTH = str_trim(BOT_SCREEN_DEPTH),
+    #Remove all letters 
+    BOT_SCREEN_DEPTH = str_remove_all(BOT_SCREEN_DEPTH, "[A-Z]*"),
+    #Remove all spaces
+    BOT_SCREEN_DEPTH = str_remove_all(BOT_SCREEN_DEPTH, "\\s"),
+    #Remove all other non-letter chars that are found in the strings (except for '-', which will be used as a delimiter later to extract the values)
+    BOT_SCREEN_DEPTH = str_remove_all(BOT_SCREEN_DEPTH, "[:/)(=]"),
+    #Make all other things N/A
+    BOT_SCREEN_DEPTH = str_replace(BOT_SCREEN_DEPTH, "^-$", "N/A"),
+    BOT_SCREEN_DEPTH = str_replace(BOT_SCREEN_DEPTH, "^NN/AA$", "N/A"),
+    BOT_SCREEN_DEPTH = str_replace(BOT_SCREEN_DEPTH, "^$", "N/A"),
+    
+    #Remove the first number until the '-' (this leaves only the second number)
+    BOT_SCREEN_DEPTH = str_remove_all(BOT_SCREEN_DEPTH, "^.*?-"),
+    #Change it to numeric
+    BOT_SCREEN_DEPTH = as.numeric(BOT_SCREEN_DEPTH)
+  )
+```
+
+Now keep only the type of screen in the SCREEN_HOL column. There are 6 options (Concrete Tile, N/A, Open at end of casing, Open Hole, Screen, Slotted Pipe). This then makes the column categorical.
+
+```{r}
+wells14 <- wells13 |> 
+  mutate(
+    #Remove everything after the ':'
+    SCREEN_HOL = str_remove_all(SCREEN_HOL, ":.*?$"),
+    #Replace the phrase "N/A- to be determined" with "N/A"
+    SCREEN_HOL = str_replace(SCREEN_HOL, "N/A\\s*-TO BE DETERMINED|N/A-\\s*TO BE DETERMINED", "N/A"),
+    #Trim
+    SCREEN_HOL = str_trim(SCREEN_HOL),
+    #Replace anything that starts with "OPEN HOLE" with just "OPEN HOLE". This removes anything else after it
+    SCREEN_HOL = ifelse(grepl("^OPEN HOLE.*", SCREEN_HOL), "OPEN HOLE", SCREEN_HOL ),
+    #Replace anything that starts with "SCREEN" with just "SCREEN". This removes anything else after it
+    SCREEN_HOL = ifelse(grepl("^SCREEN.*", SCREEN_HOL), "SCREEN", SCREEN_HOL)
+  )
+```
+
+Removing the "NO_RECORD" column. This is because so few entries actually had any value in it, as well, many of the entries had more than one value. Deleting it altogether makes it easier to work with the data without sacrificing much information or context behind the data.
+
+```{r}
+wells15 <- subset(wells14, select = -NO_RECORD)
+```
+
+Change the column names to be more consistent. All description columns end in 'DESC'.
+
+```{r}
+wells16 <- wells15 |> 
+  rename(STRATI_DESC = STRATI_DES)
+```
+
+Renaming the lithology column to a description column. Since many entries in this column have multiple data values, they will each be separated into their own columns and turned into logical type columns indicating the presence of a certain lithology (rock type). These will be the following:\
+1. SAND 2. GRANITE 3. SANDSTONE 4. SHALE 5. BASALT 6. GRAVEL 7. SLATE 8. LIMESTONE 9. CLAY 10. SILT 11. STONES 12. COBBLES 13. DOLOMITE 14. DOLOSTONE 15. TILL 16. GYPSUM 17. DIAMICT.
+
+But below, the column is just being renamed. It will be kept as it still stores certain descriptions of each of the containing lithologies or rock types present. I believe this data is important to keep and so it will be kept as a description column written as a char type data column.
+
+```{r}
+wells17 <- wells16 |> 
+  rename(AQUIFER_LI_DESC = AQUIFER_LI)
+```
+
+Now creating a bunch of columns for each lithology listed above and moving them to be next to the 'AQUIFER_LI_DESC' column.
+
+```{r}
+wells18 <- wells17 |> 
+  mutate(
+    LI_SAND = FALSE,
+    LI_GRANITE = FALSE,
+    LI_SANDSTONE = FALSE,
+    LI_SHALE = FALSE,
+    LI_BASALT = FALSE,
+    LI_GRAVEL = FALSE,
+    LI_SLATE = FALSE,
+    LI_LIMESTONE = FALSE,
+    LI_CLAY = FALSE,
+    LI_SILT = FALSE,
+    LI_STONES = FALSE,
+    LI_COBBLES = FALSE,
+    LI_DOLOMITE = FALSE,
+    LI_DOLOSTONE = FALSE,
+    LI_TILL = FALSE,
+    LI_GYPSUM = FALSE,
+    LI_DIAMICT = FALSE
+  ) |> 
+  relocate(LI_SAND, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_GRANITE, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_SANDSTONE, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_SHALE, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_BASALT, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_GRAVEL, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_SLATE, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_LIMESTONE, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_CLAY, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_SILT, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_STONES, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_COBBLES, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_DOLOMITE, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_DOLOSTONE, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_TILL, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_GYPSUM, .after = AQUIFER_LI_DESC) |> 
+  relocate(LI_DIAMICT, .after = AQUIFER_LI_DESC)
+```
+
+Now determining whether each entry for each of each of the specific lithology columns should be set to true (default is set to false above) based on if the lithology string is found in the larger string.
+
+```{r}
+wells_cleaned <- wells18 |> 
+  mutate(
+    LI_SAND = ifelse(grepl("SAND", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_GRANITE = ifelse(grepl("GRANITE", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_SANDSTONE = ifelse(grepl("SANDSTONE", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_SHALE = ifelse(grepl("SHALE", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_BASALT = ifelse(grepl("BASALT", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_GRAVEL = ifelse(grepl("GRAVEL", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_SLATE = ifelse(grepl("SLATE", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_LIMESTONE = ifelse(grepl("LIMESTONE", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_CLAY = ifelse(grepl("CLAY", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_SILT = ifelse(grepl("SILT", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_STONES = ifelse(grepl("STONES", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_COBBLES = ifelse(grepl("COBBLES", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_DOLOMITE = ifelse(grepl("DOLOMITE", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_DOLOSTONE = ifelse(grepl("DOLOSTONE", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_TILL = ifelse(grepl("TILL", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_GYPSUM = ifelse(grepl("GYPSUM", AQUIFER_LI_DESC), TRUE, FALSE),
+    LI_DIAMICT= ifelse(grepl("DIAMICT", AQUIFER_LI_DESC), TRUE, FALSE)
+  )
+```
+
+The final, cleaned R-Object is shown below using the glimpse function.
+
+```{r}
+glimpse(wells_cleaned)
+```
